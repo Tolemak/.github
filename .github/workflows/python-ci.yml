@@ -210,7 +210,7 @@ jobs:
       # The gate lives in this repository; check it out at the exact commit of this workflow.
       # Done after lint and tests so the extra directory never reaches them.
       - name: Check out shared actions
-        if: inputs.coverage-min > 0
+        if: inputs.coverage-min > 0 || inputs.readme-check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -228,28 +228,8 @@ jobs:
           min: ${{ inputs.coverage-min }}
           format: cobertura
 
-  readme:
-    if: inputs.readme-check
-    runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check out shared actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .github-shared-ci
-          sparse-checkout: actions
-          persist-credentials: false
-          token: ${{ secrets.shared-ci-token || github.token }}
-
       - name: Detect status-done topic
+        if: inputs.readme-check
         id: topic
         env:
           GH_TOKEN: ${{ github.token }}
@@ -262,6 +242,7 @@ jobs:
           fi
 
       - name: Check README style
+        if: inputs.readme-check
         uses: ./.github-shared-ci/actions/readme-check
         with:
           directory: .
