@@ -13,6 +13,7 @@ Line coverage is computed as:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -122,9 +123,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error title=Coverage gate::{exc}")
         return 2
 
-    percent = round(result.percent, 2)
+    percent = math.floor(result.percent * 100) / 100
     detail = f" ({result.covered}/{result.total} lines)" if result.total is not None else ""
-    passed = percent >= args.min
+    passed = result.percent >= args.min
     verdict = "passed" if passed else "failed"
     message = f"Line coverage {percent:.2f}%{detail} {verdict}: minimum is {args.min:g}% ({result.format})"
 
