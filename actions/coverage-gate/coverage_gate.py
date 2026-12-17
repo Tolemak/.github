@@ -123,9 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error title=Coverage gate::{exc}")
         return 2
 
-    percent = math.floor(result.percent * 100) / 100
+    exact = round(result.percent, 9)
+    percent = math.floor(round(exact * 100, 6)) / 100
     detail = f" ({result.covered}/{result.total} lines)" if result.total is not None else ""
-    passed = result.percent >= args.min
+    passed = exact >= args.min
     verdict = "passed" if passed else "failed"
     message = f"Line coverage {percent:.2f}%{detail} {verdict}: minimum is {args.min:g}% ({result.format})"
 
