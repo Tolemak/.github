@@ -108,6 +108,25 @@ class MainTest(unittest.TestCase):
         code, _ = self.run_main(str(TESTDATA / "cobertura-78.xml"), "--min", "78.5")
         self.assertEqual(code, 1)
 
+    def test_does_not_round_up_to_the_minimum(self) -> None:
+        report = self.output.parent / "coverage.xml"
+        report.write_text('<coverage lines-valid="100000" lines-covered="79996" />', encoding="utf-8")
+        code, out = self.run_main(str(report), "--min", "80")
+        self.assertEqual(code, 1)
+        self.assertIn("Line coverage 79.99%", out)
+
+    def test_exact_minimum_passes_despite_binary_fractions(self) -> None:
+        report = self.output.parent / "coverage.xml"
+        for xml, minimum in (
+            ('<coverage line-rate="0.7504" />', "75.04"),
+            ('<coverage lines-valid="10000" lines-covered="7507" />', "75.07"),
+        ):
+            with self.subTest(minimum=minimum):
+                report.write_text(xml, encoding="utf-8")
+                code, out = self.run_main(str(report), "--min", minimum)
+                self.assertEqual(code, 0)
+                self.assertIn(f"Line coverage {minimum}%", out)
+
     def test_error_exit_code_for_bad_report(self) -> None:
         code, out = self.run_main(str(TESTDATA / "nope.xml"))
         self.assertEqual(code, 2)

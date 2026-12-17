@@ -17,3 +17,29 @@ updates:
         patterns: ["*"]
       github-actions:
         patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /actions/quality-gate
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      pip-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      pip-tools:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /actions/quality-gate
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      npm-tools:
+        patterns: ["*"]
