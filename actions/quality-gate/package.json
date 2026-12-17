@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "jscpd": "5.4.2"
+    "jscpd": "5.4.3"
   }
 }
