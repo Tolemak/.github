@@ -57,7 +57,7 @@ jobs:
 
       - name: ruff
         run: |
-          python -m pip install --disable-pip-version-check --quiet ruff==0.16.9
+          python -m pip install --disable-pip-version-check --quiet ruff==0.17.8
           ruff check --output-format=github actions
           ruff format --check --diff actions
 
@@ -157,6 +157,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - php-version: "8.6"
+            cs-tool: php-cs-fixer
+            postgres-version: "17"
+            node-version: "26"
           - php-version: "8.4"
             cs-tool: php-cs-fixer
             postgres-version: "17"
@@ -194,15 +198,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["22", "24"]
+        node-version: ["22", "24", "26"]
     uses: ./.github/workflows/node-ci.yml
     with:
       node-version: ${{ matrix.node-version }}
       working-directory: tests/fixtures/node
       coverage-file: coverage/cobertura-coverage.xml
-      coverage-artifact: ${{ matrix.node-version == '22' && 'coverage-node' || '' }}
+      coverage-artifact: ${{ matrix.node-version == '26' && 'coverage-node' || '' }}
       build-command: npm run build && echo "Options -Indexes" > dist/.htaccess
-      artifact-name: ${{ matrix.node-version == '22' && 'node-fixture-dist' || '' }}
+      artifact-name: ${{ matrix.node-version == '26' && 'node-fixture-dist' || '' }}
       artifact-include-hidden-files: true
 
   node-lint-opt-out:
@@ -210,6 +214,8 @@ jobs:
     uses: ./.github/workflows/node-ci.yml
     with:
       working-directory: tests/fixtures/node-nolint
+      runs-on: '"ubuntu-24.04"'
+      container: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
       lint-command: ""
       readme-check: false
 
@@ -220,6 +226,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
 
       - name: Default lint and test commands fail without the scripts
         run: |
@@ -249,18 +259,67 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        include:
+          - python-version: "3.11"
+          - python-version: "3.12"
+          - python-version: "3.13"
+            runs-on: '["ubuntu-24.04"]'
+            container: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+          - python-version: "3.14"
+          - python-version: "3.15"
     uses: ./.github/workflows/python-ci.yml
     with:
       python-version: ${{ matrix.python-version }}
+      runs-on: ${{ matrix.runs-on || 'ubuntu-24.04' }}
+      container: ${{ matrix.container || '' }}
       working-directory: tests/fixtures/python
-      coverage-artifact: ${{ matrix.python-version == '3.11' && 'coverage-python' || '' }}
+      coverage-artifact: ${{ matrix.python-version == '3.15' && 'coverage-python' || '' }}
 
   repo:
     name: repo-ci
     uses: ./.github/workflows/repo-ci.yml
     with:
       docker-context: tests/fixtures/docker
+
+  malformed-runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ['["self-hosted", "linux"', "[self-hosted]", "self-hosted, linux", '"self-hosted']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select runner
+        id: select
+        continue-on-error: true
+        run: echo "${{ (contains(matrix.runner, '"') || contains(matrix.runner, '[') || contains(matrix.runner, ',')) && fromJSON(matrix.runner) || matrix.runner }}"
+
+      - name: Every reusable job rejects a malformed runner
+        env:
+          OUTCOME: ${{ steps.select.outcome }}
+        run: |
+          fail=0
+          if [[ "$OUTCOME" != failure ]]; then
+            echo "::error::malformed runner was accepted"
+            fail=1
+          fi
+          tested="$(yq '.jobs["malformed-runner"].steps[] | select(.id == "select") | .run' .github/workflows/self-test.yml)"
+          tested="${tested#echo \"}"
+          tested="${tested%\"}"
+          expected="${tested//matrix.runner/inputs.runs-on}"
+          for workflow in node-ci php-ci python-ci repo-ci quality-gate; do
+            while IFS= read -r actual; do
+              if [[ "$actual" != "$expected" ]]; then
+                echo "::error::$workflow selects its runner without the tested validation: $actual"
+                fail=1
+              fi
+            done < <(yq '.jobs[]["runs-on"]' ".github/workflows/$workflow.yml")
+          done
+          exit "$fail"
 
   push-build-branch:
     needs: node
@@ -332,12 +391,13 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: actions/quality-gate/requirements.txt
 
       - name: Install tools
-        run: python -m pip install -r actions/quality-gate/requirements.txt coverage==7.16.2
+        run: |
+          python -m pip install --only-binary=:all: -r actions/quality-gate/requirements.txt coverage==7.18.0
 
       - name: Discover unit tests in every action
         run: |
@@ -365,6 +425,17 @@ jobs:
       exclude: actions/quality-gate/testdata/**
       semgrep-exclude-rules: use-defused-xml-parse
 
+  quality-gate-container:
+    if: ${{ !cancelled() }}
+    needs: [node, python, quality-gate-unit]
+    uses: ./.github/workflows/quality-gate.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      exclude: actions/quality-gate/testdata/**
+      semgrep-exclude-rules: use-defused-xml-parse
+      runs-on: '["ubuntu-24.04"]'
+      container: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+
   quality-gate-action:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -380,11 +451,11 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Build temporary case
         id: fixtures

@@ -9,7 +9,7 @@ Reusable GitHub Actions workflows and default community files for my repositorie
 - `.github/workflows/php-ci.yml`: Composer audit, PHP CS Fixer or PHPCS, PHPStan, PHPUnit with a coverage gate, optional PostgreSQL, MongoDB and Redis services and front-end build
 - `.github/workflows/node-ci.yml`: lint, typecheck, tests with a coverage gate, build
 - `.github/workflows/python-ci.yml`: ruff, mypy, tests with a coverage gate
-- `.github/workflows/repo-ci.yml`: gitleaks secret scan, actionlint, Docker build without push (skipped when there is no Dockerfile); shellcheck is preinstalled on `ubuntu-24.04`, so actionlint also checks `run:` scripts
+- `.github/workflows/repo-ci.yml`: gitleaks secret scan, actionlint, Docker build without push (skipped when there is no Dockerfile); shellcheck is preinstalled on GitHub-hosted Ubuntu runners, so actionlint also checks `run:` scripts
 - `.github/workflows/quality-gate.yml`: reusable security, duplication, new-code complexity, diff coverage and required-job gate
 - `actions/quality-gate`: composite quality gate with per-check outcomes and a job summary
 - `actions/coverage-gate`, `actions/push-build-branch` and `actions/readme-check`: composite actions used by the workflows
@@ -19,15 +19,40 @@ jobs:
   ci:
     uses: Tolemak/.github/.github/workflows/node-ci.yml@v2
     with:
-      node-version: "24"
+      node-version: "26"
       coverage-file: coverage/cobertura-coverage.xml
       coverage-min: 80
 ```
 
-`composer-validate` (php-ci) and `audit-omit-dev` (node-ci) are off by default. `pip-audit` (python-ci) and `readme-check` are on by default; `audit-level` (node-ci) defaults to `low`. node-ci runs `npm run lint` and `npm run test` by default, so a package without a `lint` or `test` script fails; pass `lint-command: ""` or `test-command: ""` to skip either step on purpose. All workflows default to the pinned `ubuntu-24.04` runner; override `runs-on` to move to a newer image deliberately.
+`composer-validate` (php-ci) and `audit-omit-dev` (node-ci) are off by default. `pip-audit` (python-ci) and `readme-check` are on by default; `audit-level` (node-ci) defaults to `low`. node-ci runs `npm run lint` and `npm run test` by default, so a package without a `lint` or `test` script fails; pass `lint-command: ""` or `test-command: ""` to skip either step on purpose. All workflows run on `ubuntu-24.04` by default; pass `runs-on` to change it.
 
-Inputs and their defaults are listed at the top of each workflow file. Pin `@v2` or a full commit SHA.
+Inputs and their defaults are listed at the top of each workflow file. The example uses the released `@v2` line. Pin a full commit SHA for reproducible builds.
 `templates/dependabot.yml` is a starting point for `.github/dependabot.yml`.
+
+## Runners and containers
+
+In job containers, `python-ci` and `quality-gate` disable pip caching. If Python needs `LD_LIBRARY_PATH` to start, the image also needs `ldconfig` for subprocesses that clear their environment.
+
+`runs-on` takes a plain label or JSON, for example `'["self-hosted", "linux"]'`. Malformed JSON fails the run before a runner is assigned.
+
+On a self-hosted runner that requires job containers, also pass `container` (python-ci, node-ci, quality-gate). The job runs as root in that image, which needs `bash`, `git`, `curl`, `tar` and Python 3, plus `libatomic1` for Node.js 26. Without `gh` the README check treats `status-done` as false; without `shellcheck` actionlint skips `run:` scripts. php-ci has no `container` input because its tests reach services at `127.0.0.1`.
+
+A pull request from a fork must never reach a self-hosted runner. Name the trusted events and send everything else, `workflow_run` included, to a GitHub-hosted one:
+
+```yaml
+    with:
+      runs-on: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "linux"]' || 'ubuntu-24.04' }}
+```
+
+A fork can edit this line in its own pull request, so the expression alone is not a security boundary. Do not attach self-hosted runners to public repositories, and keep "Run workflows from fork pull requests" off in private ones.
+
+## Migrating from v2
+
+The next major release changes the defaults for `python-ci` to Python 3.15, Ruff 0.17.8, mypy 2.5.0, coverage 7.18.0 and pip-audit 2.10.1. `node-ci` uses Node.js 26 and `php-ci` uses PHP 8.6. JSON in `runs-on` and the `container` input also arrive in that release. The optional PHP front-end build still requires an explicit `node-version`.
+
+Callers pinned to a SHA keep their versions until they update it. Before upgrading, check dependency constraints, native modules and required check names that include runtime versions. Python tool defaults change even with an explicit `python-version`. Set `runs-on` and individual `*-version` inputs to migrate in stages.
+
+`quality-gate` runs on Node.js 26 and Python 3.14, the newest version [Lizard 1.26.1 tests](https://pypi.org/project/lizard/1.26.1/). The self-test installs these Python tools from wheels only.
 
 ## Versioning
 

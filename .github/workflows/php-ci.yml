@@ -8,9 +8,9 @@ on:
   workflow_call:
     inputs:
       php-version:
-        description: PHP version passed to setup-php, e.g. "8.4". Use a matrix in the caller to test several.
+        description: PHP version passed to setup-php, e.g. "8.6". Use a matrix in the caller to test several.
         type: string
-        default: "8.4"
+        default: "8.6"
       extensions:
         description: Comma-separated PHP extensions for setup-php, e.g. "intl, pdo_pgsql, sodium".
         type: string
@@ -97,7 +97,8 @@ on:
         type: boolean
         default: true
       runs-on:
-        description: Runner label.
+        description: >-
+          Runner label, or JSON for a label or an array of labels, e.g. '["self-hosted", "linux"]'.
         type: string
         default: ubuntu-24.04
     secrets:
@@ -113,7 +114,7 @@ permissions:
 jobs:
   php:
     name: PHP ${{ inputs.php-version }}
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (contains(inputs.runs-on, '"') || contains(inputs.runs-on, '[') || contains(inputs.runs-on, ',')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -190,7 +191,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ inputs.php-version }}
           extensions: ${{ inputs.postgres-version != '' && format('{0}{1}pdo_pgsql', inputs.extensions, inputs.extensions != '' && ', ' || '') || inputs.extensions }}
