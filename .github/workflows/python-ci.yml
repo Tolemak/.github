@@ -7,9 +7,9 @@ on:
   workflow_call:
     inputs:
       python-version:
-        description: Python version, e.g. "3.11".
+        description: Python version, e.g. "3.15".
         type: string
-        default: "3.11"
+        default: "3.15"
       working-directory:
         description: Project directory, relative to the repository root.
         type: string
@@ -26,7 +26,7 @@ on:
       pip-audit-version:
         description: pip-audit version to install when pip-audit is enabled.
         type: string
-        default: 2.9.0
+        default: 2.10.1
       mypy:
         description: >-
           Run mypy when a config exists (mypy.ini, .mypy.ini, [tool.mypy] in pyproject.toml or [mypy] in setup.cfg).
@@ -53,23 +53,28 @@ on:
       ruff-version:
         description: ruff version to install.
         type: string
-        default: 0.16.9
+        default: 0.17.8
       mypy-version:
         description: mypy version to install.
         type: string
-        default: 2.3.1
+        default: 2.5.0
       coverage-version:
         description: coverage.py version to install.
         type: string
-        default: 7.16.2
+        default: 7.18.0
       readme-check:
         description: Check README.md and README.pl.md against the house style.
         type: boolean
         default: true
       runs-on:
-        description: Runner label.
+        description: >-
+          Runner label, or JSON for a label or an array of labels, e.g. '["self-hosted", "linux"]'.
         type: string
         default: ubuntu-24.04
+      container:
+        description: Job container image; empty = run directly on the runner.
+        type: string
+        default: ""
     secrets:
       shared-ci-token:
         description: >-
@@ -83,13 +88,17 @@ permissions:
 jobs:
   python:
     name: Python ${{ inputs.python-version }}
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (contains(inputs.runs-on, '"') || contains(inputs.runs-on, '[') || contains(inputs.runs-on, ',')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    container:
+      image: ${{ inputs.container }}
+      options: --user root
     timeout-minutes: 30
     permissions:
       contents: read
 
     defaults:
       run:
+        shell: bash -e {0}
         working-directory: ${{ inputs.working-directory }}
 
     steps:

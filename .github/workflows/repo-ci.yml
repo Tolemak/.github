@@ -24,7 +24,8 @@ on:
         type: string
         default: Dockerfile
       runs-on:
-        description: Runner label.
+        description: >-
+          Runner label, or JSON for a label or an array of labels, e.g. '["self-hosted", "linux"]'.
         type: string
         default: ubuntu-24.04
 
@@ -41,7 +42,7 @@ jobs:
   secrets:
     name: gitleaks
     if: inputs.gitleaks
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (contains(inputs.runs-on, '"') || contains(inputs.runs-on, '[') || contains(inputs.runs-on, ',')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -65,7 +66,7 @@ jobs:
   actionlint:
     name: actionlint
     if: inputs.actionlint
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (contains(inputs.runs-on, '"') || contains(inputs.runs-on, '[') || contains(inputs.runs-on, ',')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -93,7 +94,7 @@ jobs:
   docker:
     name: Docker build
     if: inputs.docker-build
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (contains(inputs.runs-on, '"') || contains(inputs.runs-on, '[') || contains(inputs.runs-on, ',')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 30
     permissions:
       contents: read
