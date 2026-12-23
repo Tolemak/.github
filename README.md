@@ -24,7 +24,7 @@ jobs:
       coverage-min: 80
 ```
 
-`composer-validate` (php-ci) and `audit-omit-dev` (node-ci) are off by default. `pip-audit` (python-ci) and `readme-check` are on by default; `audit-level` (node-ci) defaults to `low`. node-ci runs `npm run lint` and `npm run test` by default, so a package without a `lint` or `test` script fails; pass `lint-command: ""` or `test-command: ""` to skip either step on purpose. All workflows run on `ubuntu-latest` by default; pass `runs-on` to pin an image.
+`composer-validate` (php-ci) and `audit-omit-dev` (node-ci) are off by default. `pip-audit` (python-ci) and `readme-check` are on by default; `audit-level` (node-ci) defaults to `low`. node-ci runs `npm run lint` and `npm run test` by default, so a package without a `lint` or `test` script fails; pass `lint-command: ""` or `test-command: ""` to skip either step on purpose. All workflows run on `ubuntu-24.04` by default; pass `runs-on` to change it.
 
 Inputs and their defaults are listed at the top of each workflow file. The example uses the released `@v2` line. Pin a full commit SHA for reproducible builds.
 `templates/dependabot.yml` is a starting point for `.github/dependabot.yml`.
@@ -35,11 +35,11 @@ Inputs and their defaults are listed at the top of each workflow file. The examp
 
 On a self-hosted runner that requires job containers, also pass `container` (python-ci, node-ci, quality-gate). The job runs as root in that image, which needs `bash`, `git`, `curl`, `tar` and Python 3, plus `libatomic1` for Node.js 26. Without `gh` the README check treats `status-done` as false; without `shellcheck` actionlint skips `run:` scripts. php-ci has no `container` input because its tests reach services at `127.0.0.1`.
 
-A pull request from a fork must never reach a self-hosted runner. Send forks to a GitHub-hosted one in every calling job:
+A pull request from a fork must never reach a self-hosted runner. Name the trusted events and send everything else, `workflow_run` included, to a GitHub-hosted one:
 
 ```yaml
     with:
-      runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || '["self-hosted", "linux"]' }}
+      runs-on: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "linux"]' || 'ubuntu-24.04' }}
 ```
 
 A fork can edit this line in its own pull request, so the expression alone is not a security boundary. Do not attach self-hosted runners to public repositories, and keep "Run workflows from fork pull requests" off in private ones.
@@ -50,7 +50,7 @@ The next major release changes the defaults for `python-ci` to Python 3.15, Ruff
 
 Callers pinned to a SHA keep their versions until they update it. Before upgrading, check dependency constraints, native modules and required check names that include runtime versions. Python tool defaults change even with an explicit `python-version`. Set `runs-on` and individual `*-version` inputs to migrate in stages.
 
-`quality-gate` runs on Node.js 26 and Python 3.14, the newest version [Lizard 1.26.1 tests](https://pypi.org/project/lizard/1.26.1/). The self-test requires wheels for the Python tools and their dependencies.
+`quality-gate` runs on Node.js 26 and Python 3.14, the newest version [Lizard 1.26.1 tests](https://pypi.org/project/lizard/1.26.1/). The self-test installs these Python tools from wheels only.
 
 ## Versioning
 

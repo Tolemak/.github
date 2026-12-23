@@ -24,7 +24,7 @@ jobs:
       coverage-min: 80
 ```
 
-`composer-validate` (php-ci) i `audit-omit-dev` (node-ci) są domyślnie wyłączone. `pip-audit` (python-ci) i `readme-check` są domyślnie włączone; `audit-level` (node-ci) ma domyślną wartość `low`. node-ci domyślnie uruchamia `npm run lint` i `npm run test`, więc pakiet bez skryptu `lint` albo `test` nie przechodzi; `lint-command: ""` albo `test-command: ""` świadomie pomija dany krok. Wszystkie workflowy domyślnie działają na `ubuntu-latest`; konkretny obraz przypniesz przez `runs-on`.
+`composer-validate` (php-ci) i `audit-omit-dev` (node-ci) są domyślnie wyłączone. `pip-audit` (python-ci) i `readme-check` są domyślnie włączone; `audit-level` (node-ci) ma domyślną wartość `low`. node-ci domyślnie uruchamia `npm run lint` i `npm run test`, więc pakiet bez skryptu `lint` albo `test` nie przechodzi; `lint-command: ""` albo `test-command: ""` świadomie pomija dany krok. Wszystkie workflowy domyślnie działają na `ubuntu-24.04`; zmienisz to przez `runs-on`.
 
 Wejścia i ich domyślne wartości są na początku każdego pliku workflowu. Przykład używa wydanej serii `@v2`. Aby zachować powtarzalność, przypnij pełny SHA commita.
 `templates/dependabot.yml` to punkt wyjścia dla `.github/dependabot.yml`.
@@ -35,11 +35,11 @@ Wejścia i ich domyślne wartości są na początku każdego pliku workflowu. Pr
 
 Na własnym runnerze, który wymaga kontenera dla każdego zadania, podaj też `container` (python-ci, node-ci, quality-gate). Zadanie działa w tym obrazie jako root, a obraz musi zawierać `bash`, `git`, `curl`, `tar` i Pythona 3 oraz `libatomic1` dla Node.js 26. Bez `gh` kontrola README przyjmuje, że `status-done` nie jest ustawione; bez `shellcheck` actionlint pomija skrypty `run:`. php-ci nie ma wejścia `container`, bo jego testy łączą się z serwisami pod `127.0.0.1`.
 
-Pull request z forka nigdy nie może trafić na własny runner. W każdym wywołującym zadaniu kieruj forki na runner GitHuba:
+Pull request z forka nigdy nie może trafić na własny runner. Wymień zaufane zdarzenia, a całą resztę, także `workflow_run`, kieruj na runner GitHuba:
 
 ```yaml
     with:
-      runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || '["self-hosted", "linux"]' }}
+      runs-on: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "linux"]' || 'ubuntu-24.04' }}
 ```
 
 Fork może zmienić tę linię we własnym pull requeście, więc samo wyrażenie nie jest granicą bezpieczeństwa. Nie podłączaj własnych runnerów do publicznych repozytoriów, a w prywatnych zostaw wyłączoną opcję „Run workflows from fork pull requests”.
@@ -50,7 +50,7 @@ W następnym wydaniu głównym `python-ci` domyślnie używa Pythona 3.15, narz�
 
 Repozytoria przypięte do SHA zachowują dotychczasowe wersje do czasu zmiany SHA. Przed aktualizacją sprawdź ograniczenia wersji zależności, moduły natywne i nazwy wymaganych kontroli zawierające numery wersji. Domyślne wersje narzędzi Pythona zmieniają się nawet przy podanym `python-version`. Parametry `runs-on` i `*-version` pozwalają przeprowadzić migrację etapami.
 
-`quality-gate` używa Node.js 26 i Pythona 3.14. To najnowszy Python, na którym [autorzy testują Lizard 1.26.1](https://pypi.org/project/lizard/1.26.1/). Self-test wymaga pakietów wheel dla narzędzi Pythona i ich zależności.
+`quality-gate` używa Node.js 26 i Pythona 3.14. To najnowszy Python, na którym [autorzy testują Lizard 1.26.1](https://pypi.org/project/lizard/1.26.1/). Self-test instaluje te narzędzia Pythona tylko z pakietów wheel.
 
 ## Wersjonowanie
 
