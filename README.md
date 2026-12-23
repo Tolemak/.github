@@ -31,6 +31,8 @@ Inputs and their defaults are listed at the top of each workflow file. The examp
 
 ## Runners and containers
 
+In job containers, `python-ci` and `quality-gate` disable pip caching. If Python needs `LD_LIBRARY_PATH` to start, the image also needs `ldconfig` for subprocesses that clear their environment.
+
 `runs-on` takes a plain label or JSON, for example `'["self-hosted", "linux"]'`. Malformed JSON fails the run before a runner is assigned.
 
 On a self-hosted runner that requires job containers, also pass `container` (python-ci, node-ci, quality-gate). The job runs as root in that image, which needs `bash`, `git`, `curl`, `tar` and Python 3, plus `libatomic1` for Node.js 26. Without `gh` the README check treats `status-done` as false; without `shellcheck` actionlint skips `run:` scripts. php-ci has no `container` input because its tests reach services at `127.0.0.1`.

@@ -111,11 +111,23 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
 
+      - name: Configure Python in the container
+        if: inputs.container != ''
+        run: |
+          prefix="${pythonLocation:?}"
+          echo "PIP_NO_CACHE_DIR=1" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          if ! env -u LD_LIBRARY_PATH "$prefix/bin/python" -V 2>/dev/null; then
+            ldconfig -X "$prefix/lib"
+          fi
+
       - name: Locate pip cache
+        if: inputs.container == ''
         id: pip-cache
         run: echo "dir=$(python -m pip cache dir)" >> "$GITHUB_OUTPUT"
 
       - name: Cache pip downloads
+        if: inputs.container == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pip-cache.outputs.dir }}

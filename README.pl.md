@@ -31,6 +31,8 @@ Wejścia i ich domyślne wartości są na początku każdego pliku workflowu. Pr
 
 ## Runnery i kontenery
 
+W kontenerach `python-ci` i `quality-gate` wyłączają pamięć podręczną pip. Jeśli Python wymaga do uruchomienia zmiennej `LD_LIBRARY_PATH`, obraz musi też zawierać `ldconfig`, żeby Python działał w procesach potomnych, które czyszczą środowisko.
+
 `runs-on` przyjmuje zwykłą etykietę albo JSON, np. `'["self-hosted", "linux"]'`. Błędny JSON kończy przebieg, zanim zostanie przydzielony runner.
 
 Na własnym runnerze, który wymaga kontenera dla każdego zadania, podaj też `container` (python-ci, node-ci, quality-gate). Zadanie działa w tym obrazie jako root, a obraz musi zawierać `bash`, `git`, `curl`, `tar` i Pythona 3 oraz `libatomic1` dla Node.js 26. Bez `gh` kontrola README przyjmuje, że `status-done` nie jest ustawione; bez `shellcheck` actionlint pomija skrypty `run:`. php-ci nie ma wejścia `container`, bo jego testy łączą się z serwisami pod `127.0.0.1`.

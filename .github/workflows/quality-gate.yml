@@ -148,8 +148,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-          cache: pip
+          cache: ${{ inputs.container == '' && 'pip' || '' }}
           cache-dependency-path: .github-shared-ci/actions/quality-gate/requirements.txt
+
+      - name: Configure Python in the container
+        if: inputs.container != ''
+        run: |
+          prefix="${pythonLocation:?}"
+          echo "PIP_NO_CACHE_DIR=1" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          if ! env -u LD_LIBRARY_PATH "$prefix/bin/python" -V 2>/dev/null; then
+            ldconfig -X "$prefix/lib"
+          fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
