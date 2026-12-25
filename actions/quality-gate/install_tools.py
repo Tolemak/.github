@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,11 +31,13 @@ def install(requirements: Path, wheels: Path, cache: Path) -> bool:
     offline = ("install", *wanted, "--no-index", "--find-links", str(wheels))
     if any(wheels.glob("*.whl")) and pip(*offline):
         return True
-    wheels.mkdir(parents=True, exist_ok=True)
     for seconds in ATTEMPT_SECONDS:
+        shutil.rmtree(wheels, ignore_errors=True)
+        wheels.mkdir(parents=True)
         download = ("download", *wanted, "--only-binary=:all:", "--cache-dir", str(cache), "--dest", str(wheels))
         if pip(*download, seconds=seconds) and pip(*offline):
             return True
+    shutil.rmtree(wheels, ignore_errors=True)
     return pip("install", *wanted, "--cache-dir", str(cache))
 
 

@@ -95,11 +95,13 @@ runs:
   steps:
     - name: Name the tool cache
       id: tool-cache
+      if: inputs.semgrep == 'true' || inputs.base != '' && (inputs.complexity-max != '0' || inputs.diff-coverage-min != '0')
+      continue-on-error: true
       shell: bash
       run: python "$GITHUB_ACTION_PATH/install_tools.py" >> "$GITHUB_OUTPUT"
 
     - name: Cache Python tools
-      if: inputs.semgrep == 'true' || inputs.base != ''
+      if: steps.tool-cache.outcome == 'success'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/quality-gate-wheels

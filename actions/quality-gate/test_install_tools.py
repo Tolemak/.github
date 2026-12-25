@@ -28,6 +28,9 @@ class InstallToolsTests(unittest.TestCase):
             self.calls.append((command[3], "--no-index" in command, timeout))
             self.assertNotIn("PIP_NO_CACHE_DIR", env)
             self.assertFalse(check)
+            if command[3] == "download":
+                self.assertEqual(list(self.wheels.iterdir()), [])
+                (self.wheels / "tool-1-py3-none-any.whl").write_text("new", encoding="utf-8")
             answer = next(answers)
             if answer is None:
                 raise subprocess.TimeoutExpired(command, timeout)
@@ -60,11 +63,13 @@ class InstallToolsTests(unittest.TestCase):
         (self.wheels / "tool-1-py3-none-any.whl").touch()
         self.assertEqual(self.run_main([1, 0, 0]), 0)
         self.assertEqual([call[0] for call in self.calls], ["install", "download", "install"])
+        self.assertEqual((self.wheels / "tool-1-py3-none-any.whl").read_text(encoding="utf-8"), "new")
 
     def test_last_resort_is_a_plain_install_and_its_failure_counts(self):
         attempts = len(install_tools.ATTEMPT_SECONDS)
         self.assertEqual(self.run_main([1] * attempts + [0]), 0)
         self.assertEqual(self.calls[-1], ("install", False, None))
+        self.assertFalse(self.wheels.exists())
         self.assertEqual(self.run_main([1] * (attempts + 1)), 1)
 
     def test_attempts_leave_time_for_the_checks(self):
