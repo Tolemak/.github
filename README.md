@@ -31,7 +31,9 @@ Inputs and their defaults are listed at the top of each workflow file. The examp
 
 ## Runners and containers
 
-In job containers, `python-ci` and `quality-gate` disable pip caching. If Python needs `LD_LIBRARY_PATH` to start, the image also needs `ldconfig` for subprocesses that clear their environment.
+The quality gate keeps its Python tools in the Actions cache. When there is no cache yet and a download is slow, it stops it after 45 seconds and tries again, each time with a longer limit.
+
+In job containers, `python-ci` and `quality-gate` disable pip caching for everything else. If Python needs `LD_LIBRARY_PATH` to start, the image also needs `ldconfig` for subprocesses that clear their environment.
 
 `runs-on` takes a plain label or JSON, for example `'["self-hosted", "linux"]'`. Malformed JSON fails the run before a runner is assigned.
 
