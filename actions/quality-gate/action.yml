@@ -93,6 +93,18 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Name the tool cache
+      id: tool-cache
+      shell: bash
+      run: python "$GITHUB_ACTION_PATH/install_tools.py" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Python tools
+      if: inputs.semgrep == 'true' || inputs.base != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/quality-gate-wheels
+        key: ${{ steps.tool-cache.outputs.key }}
+
     - name: Prepare tools
       id: tools
       continue-on-error: true
@@ -106,7 +118,7 @@ runs:
         BASE: ${{ inputs.base }}
       run: |
         if [[ "$SEMGREP" == true || ( -n "$BASE" && ( "$COMPLEXITY_MAX" != 0 || "$COVERAGE_MIN" != 0 ) ) ]]; then
-          python -m pip install --disable-pip-version-check --quiet -r "$GITHUB_ACTION_PATH/requirements.txt"
+          python "$GITHUB_ACTION_PATH/install_tools.py" --wheels "$RUNNER_TEMP/quality-gate-wheels" --cache "$RUNNER_TEMP/quality-gate-pip"
         fi
         if [[ "$DUPLICATION" == true || ( "$NEW_CLONES" == true && -n "$BASE" ) ]]; then
           npm ci --ignore-scripts --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH"

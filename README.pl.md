@@ -31,7 +31,9 @@ Wejścia i ich domyślne wartości są na początku każdego pliku workflowu. Pr
 
 ## Runnery i kontenery
 
-W kontenerach `python-ci` i `quality-gate` wyłączają pamięć podręczną pip. Jeśli Python wymaga do uruchomienia zmiennej `LD_LIBRARY_PATH`, obraz musi też zawierać `ldconfig`, żeby Python działał w procesach potomnych, które czyszczą środowisko.
+Bramka jakości trzyma swoje narzędzia Pythona w pamięci podręcznej Actions. Gdy jeszcze ich tam nie ma, a pobieranie jest wolne, przerywa je po 45 sekundach i próbuje ponownie, za każdym razem z dłuższym limitem.
+
+W kontenerach `python-ci` i `quality-gate` wyłączają pamięć podręczną pip dla pozostałych paczek. Jeśli Python wymaga do uruchomienia zmiennej `LD_LIBRARY_PATH`, obraz musi też zawierać `ldconfig`, żeby Python działał w procesach potomnych, które czyszczą środowisko.
 
 `runs-on` przyjmuje zwykłą etykietę albo JSON, np. `'["self-hosted", "linux"]'`. Błędny JSON kończy przebieg, zanim zostanie przydzielony runner.
 
