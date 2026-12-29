@@ -52,6 +52,7 @@ class ComplexityTests(unittest.TestCase):
             (big + small, small + bigger, [25]),
             (big + small, function(16) + big, [17]),
             (small + big, bigger + big, [25]),
+            (small + big, function(17) + function(3), [18]),
             (big, bigger + big, [25]),
             (big, big + big, [20]),
             (small, small + big, [20]),

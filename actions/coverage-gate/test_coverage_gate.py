@@ -82,6 +82,7 @@ class ReadCoverageTest(unittest.TestCase):
             for total, covered, message in (
                 ("10", "11", "more covered"),
                 ("10", "-1", "not a valid count"),
+                ("10", "9.9", "not a valid count"),
                 ("-10", "5", "not a valid count"),
                 ("10", "nan", "not a valid count"),
                 ("nan", "5", "not a valid count"),

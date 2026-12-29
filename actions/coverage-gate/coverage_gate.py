@@ -50,7 +50,7 @@ def _int_attr(element: ET.Element, name: str) -> int | None:
         number = float(value)
     except ValueError as exc:
         raise CoverageError(f"attribute {name}={value!r} is not a number") from exc
-    if not 0 <= number < math.inf:
+    if not (number >= 0 and number.is_integer()):
         raise CoverageError(f"attribute {name}={value!r} is not a valid count")
     return int(number)
 

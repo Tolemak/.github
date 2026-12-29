@@ -13,17 +13,17 @@ def functions(filename, content):
 
 
 def pairs(previous, current):
-    complexity = attrgetter("cyclomatic_complexity")
-    # Unchanged functions go first, so a new complex one cannot take their pair and get them reported as well.
+    # Unchanged functions go first, so a reorder is not a rise. The rest keeps the order of the file: a wrong guess
+    # between functions with one signature should rather report than hide a rise.
     for key in (attrgetter("long_name", "cyclomatic_complexity"), attrgetter("long_name"), attrgetter("name")):
         available = defaultdict(list)
-        for function in sorted(previous, key=complexity):
+        for function in previous:
             available[key(function)].append(function)
         unmatched = []
-        for function in sorted(current, key=complexity, reverse=True):
+        for function in current:
             candidates = available[key(function)]
             if candidates:
-                yield function, candidates.pop()
+                yield function, candidates.pop(0)
             else:
                 unmatched.append(function)
         previous = [function for candidates in available.values() for function in candidates]
