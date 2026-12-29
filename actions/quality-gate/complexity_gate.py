@@ -2,27 +2,42 @@ import argparse
 import subprocess
 import sys
 from collections import defaultdict
+from operator import attrgetter
 
 import lizard
 from gate_common import changed_files, error, git, repository, selected
 
 
 def functions(filename, content):
-    grouped = defaultdict(list)
-    for function in lizard.analyze_file.analyze_source_code(filename, content).function_list:
-        grouped[function.name].append(function)
-    return grouped
+    return lizard.analyze_file.analyze_source_code(filename, content).function_list
+
+
+def pairs(previous, current):
+    # Unchanged functions go first, so a reorder is not a rise. The rest keeps the order of the file: a wrong guess
+    # between functions with one signature should rather report than hide a rise.
+    for key in (attrgetter("long_name", "cyclomatic_complexity"), attrgetter("long_name"), attrgetter("name")):
+        available = defaultdict(list)
+        for function in previous:
+            available[key(function)].append(function)
+        unmatched = []
+        for function in current:
+            candidates = available[key(function)]
+            if candidates:
+                yield function, candidates.pop(0)
+            else:
+                unmatched.append(function)
+        previous = [function for candidates in available.values() for function in candidates]
+        current = unmatched
+    for function in current:
+        yield function, None
 
 
 def regressions(filename, before, after, maximum):
-    previous = functions(filename, before)
-    for name, current in functions(filename, after).items():
-        for index, function in enumerate(current):
-            prior = previous[name][index] if index < len(previous[name]) else None
-            if function.cyclomatic_complexity > maximum and (
-                prior is None or function.cyclomatic_complexity > prior.cyclomatic_complexity
-            ):
-                yield function
+    for function, prior in pairs(functions(filename, before), functions(filename, after)):
+        if function.cyclomatic_complexity > maximum and (
+            prior is None or function.cyclomatic_complexity > prior.cyclomatic_complexity
+        ):
+            yield function
 
 
 def evaluate(root, base, maximum, exclude=""):

@@ -67,6 +67,43 @@ class ReadCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(coverage_gate.CoverageError, "no executable"):
             coverage_gate.read_coverage(path)
 
+    def assert_rejected(self, xml: str, message: str) -> None:
+        path = write_tmp(xml)
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(coverage_gate.CoverageError, message):
+            coverage_gate.read_coverage(path)
+
+    def test_impossible_counts_are_an_error(self) -> None:
+        reports = {
+            "clover": '<coverage><project><metrics statements="{}" coveredstatements="{}"/></project></coverage>',
+            "cobertura": '<coverage lines-valid="{}" lines-covered="{}"/>',
+        }
+        for fmt, xml in reports.items():
+            for total, covered, message in (
+                ("10", "11", "more covered"),
+                ("10", "-1", "not a valid count"),
+                ("10", "9.9", "not a valid count"),
+                ("-10", "5", "not a valid count"),
+                ("10", "nan", "not a valid count"),
+                ("nan", "5", "not a valid count"),
+                ("10", "inf", "not a valid count"),
+                ("inf", "5", "not a valid count"),
+            ):
+                with self.subTest(format=fmt, total=total, covered=covered):
+                    self.assert_rejected(xml.format(total, covered), message)
+
+    def test_line_rate_outside_range_is_an_error(self) -> None:
+        for rate in ("1.01", "-0.1", "nan", "inf", "-inf"):
+            with self.subTest(rate=rate):
+                self.assert_rejected(f'<coverage line-rate="{rate}"/>', "not between 0 and 1")
+
+    def test_line_rate_limits_are_valid(self) -> None:
+        for rate, percent in (("0", 0.0), ("1", 100.0)):
+            with self.subTest(rate=rate):
+                path = write_tmp(f'<coverage line-rate="{rate}"/>')
+                self.addCleanup(os.unlink, path)
+                self.assertEqual(coverage_gate.read_coverage(path).percent, percent)
+
 
 class MainTest(unittest.TestCase):
     def setUp(self) -> None:
