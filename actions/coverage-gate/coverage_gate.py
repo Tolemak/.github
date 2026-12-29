@@ -47,9 +47,18 @@ def _int_attr(element: ET.Element, name: str) -> int | None:
     if value is None or value == "":
         return None
     try:
-        return int(float(value))
+        number = float(value)
     except ValueError as exc:
         raise CoverageError(f"attribute {name}={value!r} is not a number") from exc
+    if not 0 <= number < math.inf:
+        raise CoverageError(f"attribute {name}={value!r} is not a valid count")
+    return int(number)
+
+
+def _percent(covered: int, total: int) -> float:
+    if covered > total:
+        raise CoverageError(f"report has more covered lines ({covered}) than lines ({total})")
+    return covered * 100.0 / total
 
 
 def parse_clover(root: ET.Element) -> Coverage:
@@ -67,7 +76,7 @@ def parse_clover(root: ET.Element) -> Coverage:
         raise CoverageError("Clover <metrics> lacks statements/coveredstatements")
     if total <= 0:
         raise CoverageError("Clover report contains no executable statements")
-    return Coverage("clover", covered, total, covered * 100.0 / total)
+    return Coverage("clover", covered, total, _percent(covered, total))
 
 
 def parse_cobertura(root: ET.Element) -> Coverage:
@@ -76,15 +85,17 @@ def parse_cobertura(root: ET.Element) -> Coverage:
     if total is not None and covered is not None:
         if total <= 0:
             raise CoverageError("Cobertura report contains no executable lines")
-        return Coverage("cobertura", covered, total, covered * 100.0 / total)
+        return Coverage("cobertura", covered, total, _percent(covered, total))
     rate = root.get("line-rate")
     if rate is None:
         raise CoverageError("Cobertura report lacks lines-valid/lines-covered and line-rate")
     try:
-        percent = float(rate) * 100.0
+        number = float(rate)
     except ValueError as exc:
         raise CoverageError(f"line-rate={rate!r} is not a number") from exc
-    return Coverage("cobertura", None, None, percent)
+    if not 0 <= number <= 1:
+        raise CoverageError(f"line-rate={rate!r} is not between 0 and 1")
+    return Coverage("cobertura", None, None, number * 100.0)
 
 
 def read_coverage(path: str, fmt: str = "auto") -> Coverage:

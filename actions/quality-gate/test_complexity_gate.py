@@ -34,6 +34,38 @@ class ComplexityTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertGreater(failures[0].start_line, 1)
 
+    def test_reordered_duplicate_names_are_not_a_rise(self):
+        small, big = function(4), function(19)
+        overload = big.replace("(value):", "(value, other):")
+        for old, new in (
+            (big + small, small + big),
+            (overload + small, small + overload),
+            (big, small + big),
+            (big, small.replace("(value):", "(value, other):") + big),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(list(regressions("source.py", old, new, 15)), [])
+
+    def test_rise_and_new_function_among_duplicate_names(self):
+        small, big, bigger = function(4), function(19), function(24)
+        for old, new, expected in (
+            (big + small, small + bigger, [25]),
+            (big + small, function(16) + big, [17]),
+            (small + big, bigger + big, [25]),
+            (big, bigger + big, [25]),
+            (big, big + big, [20]),
+            (small, small + big, [20]),
+        ):
+            with self.subTest(old=old, new=new):
+                failures = [item.cyclomatic_complexity for item in regressions("source.py", old, new, 15)]
+                self.assertEqual(failures, expected)
+
+    def test_parameters_identify_overloads(self):
+        big = function(19)
+        small, grown = (function(size).replace("(value):", "(value, other):") for size in (4, 17))
+        failures = list(regressions("source.py", big + small, grown + function(3), 15))
+        self.assertEqual([item.cyclomatic_complexity for item in failures], [18])
+
     def test_languages(self):
         snippets = {
             "py": function(3),
