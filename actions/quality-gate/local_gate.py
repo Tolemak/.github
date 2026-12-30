@@ -52,6 +52,10 @@ KEY = re.compile(r"([\w.-]+):(?: +(.*))?")
 ANNOTATION = re.compile(r"::(error|warning|notice)(?: file=(.*?),line=(\d+))?::(.*)")
 CLONE = re.compile(r"[\s-]*(\S.*?) \[(\d+):\d+ - \d+:\d+\](.*)")
 COLOR = re.compile(r"\x1b\[[0-9;]*m")
+SEMGREP_FINDING = re.compile(r"(.+?:\d+: (?:error|notice): )(\S+)( \([A-Z]+\): )(.*)")
+SENTENCE_END = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+(?![a-z])")
+MESSAGE_LIMIT = 200
+ERROR_LINE = re.compile(r"\bERROR\b|Error:|\bfatal\b")
 
 
 class GateError(Exception):
@@ -106,11 +110,18 @@ def run(arguments, cwd=None, path=None, timeout=None, temporary=None):
         raise GateError(str(exc)) from exc
 
 
+def reason(output):
+    """Return the last line that names an error, or else the last line."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    named = [line for line in lines if ERROR_LINE.search(line)]
+    return (named or lines or [""])[-1]
+
+
 def must(arguments, **options):
     result = run(arguments, **options)
     if result.returncode:
-        output = (result.stderr.strip() or result.stdout.strip()).splitlines()[-5:]
-        raise GateError(" ".join(output) or f"{arguments[0]} exited with code {result.returncode}")
+        output = reason(result.stderr) or reason(result.stdout)
+        raise GateError(output or f"{arguments[0]} exited with code {result.returncode}")
     return result.stdout.strip()
 
 
@@ -389,6 +400,19 @@ def judged(result, detail=""):
     return Part("failed" if result.returncode else "passed", detail, lines)
 
 
+def short_finding(line, rules):
+    """Drop the path of the rules folder, which Semgrep puts into the rule id, and keep one sentence of the message."""
+    found = SEMGREP_FINDING.fullmatch(line)
+    if not found:
+        return line
+    start, rule, severity, message = found.groups()
+    rule = rule.rpartition(f"{rules.parent.name}.{rules.name}.")[2]
+    message = SENTENCE_END.split(message, maxsplit=1)[0]
+    if len(message) > MESSAGE_LIMIT:
+        message = message[: MESSAGE_LIMIT - 1].rstrip() + "…"
+    return f"{start}{rule}{severity}{message}"
+
+
 def scanned_files(checkout, exclude):
     """Return the changed files that Semgrep would scan on GitHub."""
     ignored = [f"**/{name}/**" for name in DIRECTORIES]
@@ -411,11 +435,13 @@ def check_semgrep(checkout, settings, tools):
     if not files:
         return Part("passed", "no changed files to scan")
     binaries = tools.get("python")
-    command = [executable("semgrep", binaries), "scan", "-q", "--config", tools.get("rules"), "--metrics=off", "--json"]
+    rules = tools.get("rules")
+    command = [executable("semgrep", binaries), "scan", "-q", "--config", rules, "--metrics=off", "--json"]
     scan = run([*command, *files], cwd=checkout.source, path=binaries)
     checkout.report.write_text(scan.stdout, encoding="utf-8")
     gate = [sys.executable, GATE / "semgrep_gate.py", checkout.report, f"--exit-code={scan.returncode}"]
     part = judged(run([*gate, f"--exclude-rules={settings['semgrep-exclude-rules']}"]), f"changed files: {len(files)}")
+    part.lines = [short_finding(line, rules) for line in part.lines]
     if scan.returncode not in (0, 1):
         part.lines += scan.stderr.strip().splitlines()[-5:]
     return part

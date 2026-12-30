@@ -24,6 +24,25 @@ jobs:
     with:
       needs: ${{ toJSON(needs) }}
 """
+STEPS = """\
+jobs:
+  gate:
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          exclude: wrong
+      # - uses: Tolemak/.github/actions/quality-gate@v2
+      - name: Gate
+        with:
+          exclude: "a/**"
+
+          needs: |
+            uses nothing
+        uses: Tolemak/.github/actions/quality-gate@0123 # v2
+      - uses: 'Tolemak/.github/actions/quality-gate@v2'
+        id: second
+      - uses: other/quality-gate-action@v1
+"""
 
 
 def place(directory, name):
@@ -34,8 +53,8 @@ def place(directory, name):
     return str(path)
 
 
-def finding(path, line=3, rule="rules.example"):
-    extra = {"severity": "ERROR", "message": "Unsafe\noperation"}
+def finding(path, line=3, rule="rules.example", message="Unsafe\noperation"):
+    extra = {"severity": "ERROR", "message": message}
     return {"check_id": rule, "path": path, "start": {"line": line}, "extra": extra}
 
 
@@ -216,6 +235,43 @@ class LocalGateTests(unittest.TestCase):
             "result: failed",
         ):
             self.assertIn(line, lines)
+
+    def test_semgrep_finding_has_a_short_rule_id_and_one_sentence(self):
+        def scan(arguments, options):
+            rules = Path(arguments[arguments.index("--config") + 1])
+            prefix = ".".join(rules.parts[1:])
+            message = "Unsafe call, e.g. `eval`,\nin version 1.2 code. Use another one. See the guide."
+            found = finding("src/new.py", rule=f"{prefix}.javascript.lang.example", message=message)
+            return 1, json.dumps({"results": [found], "errors": []})
+
+        with patch.object(self.commands, "do_semgrep", scan):
+            code, output = self.gate(self.repository().root)
+        self.assertEqual(code, 1)
+        text = "javascript.lang.example (ERROR): Unsafe call, e.g. `eval`, in version 1.2 code."
+        self.assertIn(f"src/new.py:3: error: {text}", output.splitlines())
+
+    def test_long_semgrep_message_is_cut(self):
+        self.commands.findings = [finding("src/new.py", message="word " * 100)]
+        _, output = self.gate(self.repository().root)
+        (line,) = [line for line in output.splitlines() if line.startswith("src/new.py:3:")]
+        message = line.partition("(ERROR): ")[2]
+        self.assertRegex(message, r"^(word )+word…$")
+        self.assertLessEqual(len(message), 200)
+
+    def test_tool_installation_uses_a_temporary_folder_in_the_cache(self):
+        used = []
+
+        def install(arguments, options):
+            used.append((options["temporary"], options["temporary"].is_dir()))
+            return 0, ""
+
+        with patch.object(self.commands, "do_install_tools", install):
+            code, output = self.gate(self.repository().root)
+        self.assertEqual(code, 0, output)
+        ((temporary, existed),) = used
+        self.assertTrue(existed)
+        self.assertTrue(temporary.is_relative_to(self.cache))
+        self.assertFalse(temporary.exists())
 
     def test_settings_reach_the_tools(self):
         inputs = (
@@ -407,6 +463,28 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "code 3"):
             local_gate.must([sys.executable, "-c", "raise SystemExit(3)"])
 
+    def test_failed_command_shows_the_line_that_names_the_error(self):
+        quota = "OSError: [Errno 122] Disk quota exceeded"
+        traceback = f'Traceback (most recent call last):\n  File "a.py", line 1\n{quota}\n'
+        for output, expected in (
+            (f"{traceback}\n[notice] new release of pip\n", quota),
+            ("ERROR: first\nERROR: No matching distribution\nhint\n", "ERROR: No matching distribution"),
+            ("fatal: unable to access\nPlease check the access rights.\n", "fatal: unable to access"),
+            ("one\nlast line\n\n", "last line"),
+        ):
+            for stdout, stderr in (("other", output), (output, "")):
+                result = subprocess.CompletedProcess(["tool"], 1, stdout, stderr)
+                with self.subTest(stdout=stdout, stderr=stderr), patch.object(local_gate, "run", return_value=result):
+                    with self.assertRaises(GateError) as caught:
+                        local_gate.must(["tool"])
+                    self.assertEqual(str(caught.exception), expected)
+
+    def test_temporary_folder_reaches_the_command(self):
+        show = "import os; print(*(os.environ[name] for name in ('TMPDIR', 'TEMP', 'TMP')), sep='\\n')"
+        with tempfile.TemporaryDirectory() as directory:
+            result = local_gate.run([sys.executable, "-c", show], temporary=Path(directory))
+        self.assertEqual(result.stdout.splitlines(), [directory] * 3)
+
     def test_pinned_values_are_read_from_the_action(self):
         self.assertEqual(local_gate.pinned(r"^\s*sha=([0-9a-f]{40})$"), SHA)
         with self.assertRaises(GateError):
@@ -456,26 +534,7 @@ class SettingsTests(unittest.TestCase):
                 scalar(text, nested)
 
     def test_step_with_uses_in_any_position(self):
-        text = """\
-jobs:
-  gate:
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          exclude: wrong
-      # - uses: Tolemak/.github/actions/quality-gate@v2
-      - name: Gate
-        with:
-          exclude: "a/**"
-
-          needs: |
-            uses nothing
-        uses: Tolemak/.github/actions/quality-gate@0123 # v2
-      - uses: 'Tolemak/.github/actions/quality-gate@v2'
-        id: second
-      - uses: other/quality-gate-action@v1
-"""
-        steps = list(gate_steps(text))
+        steps = list(gate_steps(STEPS))
         self.assertEqual([line for line, _ in steps], [14, 15])
         self.assertEqual(steps[0][1]["exclude"], ('"a/**"', []))
         self.assertEqual(steps[1][1], {})
