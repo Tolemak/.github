@@ -29,6 +29,18 @@ jobs:
 Inputs and their defaults are listed at the top of each workflow file. The example uses the released `@v2` line. Pin a full commit SHA for reproducible builds.
 `templates/dependabot.yml` is a starting point for `.github/dependabot.yml`.
 
+## Quality gate before a push
+
+`local_gate.py` runs the Semgrep, complexity and duplication checks of the quality gate on your machine:
+
+```bash
+python3 actions/quality-gate/local_gate.py ../project-a ../project-b --base origin/main
+```
+
+Without arguments it checks the current directory. It needs Python 3.10+ and Git; without npm it skips duplication and says so. It compares the last commit with its common ancestor with `--base`, so run `git fetch` first. Uncommitted changes only cause a warning. At most three repositories are checked at once.
+
+Settings come from the job or step that uses `quality-gate` in the project's `.github/workflows`; a value it cannot read is an error. Pinned tools and rules are kept in `~/.cache/tolemak-quality-gate`, and a tool that cannot be prepared fails the check. The exit code is 0 or 1. Semgrep scans only changed files, and patterns from the project's own `.semgrepignore` are not applied. Gitleaks, actionlint, coverage and required jobs are still checked only on GitHub.
+
 ## Runners and containers
 
 The quality gate keeps its Python tools in the Actions cache. When there is no cache yet and a download is slow, it stops it after 45 seconds and tries again, each time with a longer limit.
