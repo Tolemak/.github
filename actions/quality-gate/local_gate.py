@@ -13,10 +13,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import duplication_gate
-from gate_common import DIRECTORIES, changed_files, matches, patterns
 from install_tools import cache_key
 
 GATE = Path(__file__).resolve().parent
@@ -26,27 +25,28 @@ FETCH_ATTEMPTS = 3
 SWITCHES = ("semgrep", "duplication", "duplication-new-clones")
 SETTINGS = (
     *SWITCHES,
+    "path",
     "semgrep-exclude-rules",
     "exclude",
     "complexity-max",
     "duplication-max",
     "duplication-formats",
 )
-SEMGREP_DEFAULT_IGNORES = (
-    "**/test/**",
-    "**/tests/**",
-    "**/testsuite/**",
-    "**/*_test.go",
-    "**/*.min.js",
-    "**/.env/**",
-    "**/.tox/**",
-    "**/.npm/**",
-    "**/.yarn/**",
-    "**/.semgrep/**",
-    "**/.semgrep_logs/**",
+HOOK_VARIABLES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_EXTERNAL_DIFF",
 )
-HOOK_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX")
+GIT_OPTIONS = (("core.fsmonitor", "false"), ("core.hooksPath", os.devnull), ("core.longpaths", "true"))
+ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
 USES = re.compile(r"( *(?:- +)?)uses: +(\S+)")
+ANY_USES = re.compile(
+    r"""(?:^|[\s{,])["']?uses["']?\s*:\s*(?:[>|][-+\d]*\s+)?(?:[&!]\S*\s+)?["']?([^\s"',}]+)""", re.MULTILINE
+)
 GATE_REFERENCE = re.compile(r"(?:.*/)?quality-gate(?:\.ya?ml)?(?:@\S+)?")
 KEY = re.compile(r"([\w.-]+):(?: +(.*))?")
 ANNOTATION = re.compile(r"::(error|warning|notice)(?: file=(.*?),line=(\d+))?::(.*)")
@@ -79,25 +79,46 @@ class Checkout:
     base: str
     report: Path
 
+    def folder(self, settings):
+        """Return the folder that the action would scan."""
+        path = (self.source / settings["path"]).resolve()
+        if not path.is_dir() or not path.is_relative_to(self.source):
+            raise GateError(f"path {settings['path']} is not a folder in the last commit")
+        return path
 
-def run(arguments, cwd=None, path=None, timeout=None, temporary=None):
+
+def git_config(entries):
+    """Return the variables that set Git options for a command and for every Git process it starts."""
+    start = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    result = {"GIT_CONFIG_COUNT": str(start + len(entries))}
+    for index, (key, value) in enumerate(entries, start):
+        result.update({f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value})
+    return result
+
+
+def run(arguments, cwd=None, path=None, timeout=None, temporary=None, config=(), variables=None):
+    """Run a command that cannot load code from the project: no Python variables, no relative folders in PATH."""
+    folders = [folder for folder in os.environ.get("PATH", "").split(os.pathsep) if Path(folder).is_absolute()]
     environment = {
-        **os.environ,
+        **{name: value for name, value in os.environ.items() if not name.startswith("PYTHON")},
+        "PATH": os.pathsep.join([str(path), *folders] if path else folders),
+        "NoDefaultCurrentDirectoryInExePath": "1",
         "PYTHONUTF8": "1",
         "NO_COLOR": "1",
         "SEMGREP_ENABLE_VERSION_CHECK": "0",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_LFS_SKIP_SMUDGE": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+        **git_config((*GIT_OPTIONS, *config)),
+        **(variables or {}),
     }
-    if path:
-        environment["PATH"] = os.pathsep.join((str(path), environment.get("PATH", "")))
     if temporary:
         environment.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temporary)))
     command = [str(argument) for argument in arguments]
     try:
         return subprocess.run(
             command,
-            cwd=cwd,
+            cwd=cwd or GATE,
             env=environment,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
@@ -201,13 +222,13 @@ class Tools:
         scripts = Path("venv") / ("Scripts" if os.name == "nt" else "bin")
 
         def build(directory):
-            must([sys.executable, "-m", "venv", directory / "venv"])
-            wheels = directory / "wheels"
-            interpreter = executable("python", directory / scripts)
             temporary = directory / "temporary"
             temporary.mkdir()
+            must([sys.executable, "-I", "-m", "venv", directory / "venv"], cwd=temporary)
+            wheels = directory / "wheels"
+            interpreter = executable("python", directory / scripts)
             install = [interpreter, GATE / "install_tools.py", "--wheels", wheels, "--cache", self.root / "pip"]
-            must(install, temporary=temporary)
+            must(install, cwd=temporary, temporary=temporary)
             shutil.rmtree(temporary, ignore_errors=True)
             shutil.rmtree(wheels, ignore_errors=True)
 
@@ -221,7 +242,7 @@ class Tools:
 
         def build(directory):
             source = directory / "source"
-            must(["git", "init", "--quiet", source])
+            must(["git", "init", "--quiet", "--template=", source], variables=ISOLATED)
             for attempt in range(1, FETCH_ATTEMPTS + 1):
                 try:
                     git(source, "fetch", "--quiet", "--depth=1", url, sha, timeout=120)
@@ -229,7 +250,7 @@ class Tools:
                 except GateError:
                     if attempt == FETCH_ATTEMPTS:
                         raise
-            git(source, "-c", f"core.hooksPath={os.devnull}", "checkout", "--quiet", "--force", sha)
+            git(source, "checkout", "--quiet", "--force", sha, variables=ISOLATED)
             must([sys.executable, GATE / "prepare_rules.py", source, directory / "rules", manifest])
             shutil.rmtree(source, ignore_errors=True)
 
@@ -243,7 +264,8 @@ class Tools:
             for file in files:
                 shutil.copy(file, directory)
             npm = shutil.which("npm") or "npm"
-            must([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", directory], timeout=600)
+            install = [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", directory]
+            must(install, cwd=directory, timeout=600)
 
         name = f"jscpd-{platform.system()}-{platform.machine()}-{digest(*files)}"
         return self.cached(name, (binaries / "jscpd",), build) / binaries
@@ -314,15 +336,21 @@ def step_inputs(lines, index, column):
 
 
 def gate_steps(text):
-    """Yield the line number and the raw inputs of every step or job that uses the quality gate."""
+    """Yield the line number of every use of the quality gate with its raw inputs, or with the error of reading them."""
     lines = ["" if line.lstrip().startswith("#") else line for line in text.splitlines()]
-    for index, line in enumerate(lines):
-        uses = USES.match(line)
-        if uses and GATE_REFERENCE.fullmatch(uses[2].strip("'\"")):
-            try:
-                yield index + 1, step_inputs(lines, index, len(uses[1]))
-            except GateError as exc:
-                raise GateError(f"line {index + 1}: {exc}") from exc
+    text = "\n".join(lines)
+    for found in ANY_USES.finditer(text):
+        if not GATE_REFERENCE.fullmatch(found[1]):
+            continue
+        index = text.count("\n", 0, found.start(1))
+        uses = USES.match(lines[index])
+        try:
+            if not uses or uses[2].strip("'\"") != found[1]:
+                raise GateError("quality-gate is used in an unsupported form, write it as `uses: name` in its own line")
+            inputs = step_inputs(lines, index, len(uses[1]))
+        except GateError as exc:
+            inputs = exc
+        yield index + 1, inputs
 
 
 def default_settings():
@@ -346,36 +374,45 @@ def validate(settings):
         raise GateError("duplication-max must be a number")
 
 
+def use_settings(inputs, defaults):
+    """Return the settings of one use of the gate, or raise when they cannot be read here."""
+    if isinstance(inputs, GateError):
+        raise inputs
+    values = {key: scalar(*inputs[key]) for key in SETTINGS if key in inputs}
+    expressions = [key for key, value in values.items() if "${{" in value]
+    if expressions:
+        raise GateError(f"{', '.join(expressions)} is set with an expression, its value is known only on GitHub")
+    settings = {**defaults, **values}
+    settings["path"] = PurePosixPath(settings["path"]).as_posix()
+    validate(settings)
+    return settings
+
+
 def project_settings(source):
-    """Return the distinct settings with their origin, and the notes to show."""
+    """Return the distinct settings with their origin, the notes to show and the uses that cannot be read."""
     defaults = default_settings()
     found = []
     notes = []
-    dynamic = []
+    problems = []
     for path in sorted((source / ".github" / "workflows").glob("*.y*ml")):
         name = path.relative_to(source).as_posix()
         try:
-            for line, inputs in gate_steps(path.read_text(encoding="utf-8")):
-                values = {key: scalar(*inputs[key]) for key in SETTINGS if key in inputs}
-                expressions = [key for key, value in values.items() if "${{" in value]
-                if expressions:
-                    dynamic.append(f"{name}:{line} sets {', '.join(expressions)} with an expression")
-                    continue
-                if inputs.get("path", (".", []))[0].strip("'\" ") not in (".", "./"):
-                    notes.append(f"{name}:{line} sets path, but the whole repository is checked here")
-                settings = {**defaults, **values}
-                validate(settings)
-                if settings not in [known for _, known in found]:
-                    found.append((f"{name}:{line}", settings))
-        except (GateError, UnicodeDecodeError) as exc:
-            raise GateError(f"{name}: {exc}") from exc
-    if dynamic and not found:
-        raise GateError(f"the settings are known only on GitHub: {'; '.join(dynamic)}")
-    notes.extend(f"{item}, step ignored" for item in dynamic)
-    if not found:
+            uses = list(gate_steps(path.read_text(encoding="utf-8")))
+        except UnicodeDecodeError as exc:
+            problems.append(f"{name}: {exc}")
+            continue
+        for line, inputs in uses:
+            try:
+                settings = use_settings(inputs, defaults)
+            except GateError as exc:
+                problems.append(f"{name}:{line}: {exc}")
+                continue
+            if settings not in [known for _, known in found]:
+                found.append((f"{name}:{line}", settings))
+    if not found and not problems:
         notes.append("no quality-gate step in .github/workflows, the defaults are used")
         found.append(("defaults", defaults))
-    return found, notes
+    return found, notes, problems
 
 
 def readable(line):
@@ -413,34 +450,22 @@ def short_finding(line, rules):
     return f"{start}{rule}{severity}{message}"
 
 
-def scanned_files(checkout, exclude):
-    """Return the changed files that Semgrep would scan on GitHub."""
-    ignored = [f"**/{name}/**" for name in DIRECTORIES]
-    if not (checkout.source / ".semgrepignore").is_file():
-        ignored += SEMGREP_DEFAULT_IGNORES
-    for pattern in patterns(exclude):
-        ignored.append(pattern if "/" in pattern else f"**/{pattern}/**")
-    result = []
-    for _, name in changed_files(checkout.source, checkout.base):
-        file = checkout.source / name
-        if file.is_file() and not file.is_symlink() and not any(matches(name, item) for item in ignored):
-            result.append(f"./{name}" if name.startswith("-") else name)
-    return result
-
-
 def check_semgrep(checkout, settings, tools):
+    """Scan the whole folder with the command of the action, which never limits the scan to the changed files."""
     if settings["semgrep"] == "false":
         return Part("skipped", "off in the settings")
-    files = scanned_files(checkout, settings["exclude"])
-    if not files:
-        return Part("passed", "no changed files to scan")
+    folder = checkout.folder(settings)
+    exclusions = [*pinned(r'<<< "([^"]+),\$EXCLUDE"$').split(","), *settings["exclude"].split(",")]
     binaries = tools.get("python")
     rules = tools.get("rules")
-    command = [executable("semgrep", binaries), "scan", "-q", "--config", rules, "--metrics=off", "--json"]
-    scan = run([*command, *files], cwd=checkout.source, path=binaries)
+    command = [executable("semgrep", binaries), "scan", "--config", rules, "--metrics=off"]
+    for item in filter(None, exclusions):
+        command += ["--exclude", item]
+    variables = {**ISOLATED, "PYTHONSAFEPATH": "1"}
+    scan = run([*command, "--json", "."], cwd=folder, path=binaries, variables=variables)
     checkout.report.write_text(scan.stdout, encoding="utf-8")
     gate = [sys.executable, GATE / "semgrep_gate.py", checkout.report, f"--exit-code={scan.returncode}"]
-    part = judged(run([*gate, f"--exclude-rules={settings['semgrep-exclude-rules']}"]), f"changed files: {len(files)}")
+    part = judged(run([*gate, f"--exclude-rules={settings['semgrep-exclude-rules']}"]))
     part.lines = [short_finding(line, rules) for line in part.lines]
     if scan.returncode not in (0, 1):
         part.lines += scan.stderr.strip().splitlines()[-5:]
@@ -451,9 +476,10 @@ def check_complexity(checkout, settings, tools):
     maximum = int(settings["complexity-max"])
     if maximum == 0:
         return Part("skipped", "off in the settings")
-    command = [executable("python", tools.get("python")), GATE / "complexity_gate.py", f"--path={checkout.source}"]
+    folder = checkout.folder(settings)
+    command = [executable("python", tools.get("python")), GATE / "complexity_gate.py", f"--path={folder}"]
     options = [f"--base={checkout.base}", f"--max={maximum}", f"--exclude={settings['exclude']}"]
-    return judged(run([*command, *options]), f"limit {maximum}")
+    return judged(run([*command, *options], variables=ISOLATED), f"limit {maximum}")
 
 
 def check_duplication(switch, checkout, settings, tools):
@@ -465,7 +491,7 @@ def check_duplication(switch, checkout, settings, tools):
     formats = settings["duplication-formats"] or duplication_gate.CODE_FORMATS
     command = duplication_gate.command(".", settings["exclude"], float(settings["duplication-max"]), base, formats)
     command[0] = executable("jscpd", tools.get("jscpd"))
-    result = run(command, cwd=checkout.source)
+    result = run(command, cwd=checkout.folder(settings), variables=ISOLATED)
     if result.returncode == 0:
         return Part("passed")
     part = judged(result)
@@ -484,12 +510,20 @@ CHECKS = {
 def snapshot(root, head, target):
     """Check out the commit in a throwaway repository that borrows the objects, so the project stays untouched."""
     objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-    must(["git", "init", "--quiet", "--template=", target])
+    must(["git", "init", "--quiet", "--template=", target], variables=ISOLATED)
     alternates = target / ".git" / "objects" / "info" / "alternates"
     alternates.parent.mkdir(parents=True, exist_ok=True)
     alternates.write_text(f"{objects}\n", encoding="utf-8", newline="\n")
-    options = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.autocrlf=false")
-    git(target, *options, "checkout", "--quiet", "--detach", head)
+    git(target, "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", head, variables=ISOLATED)
+
+
+def uncommitted(root):
+    """Look for changes without the filters of the project and without any command inside its submodules."""
+    names = git(root, "config", "--list", "--name-only", "-z").split("\0")
+    filters = {name.rpartition(".")[0] for name in names if re.match(r"filter\..+\.", name, re.DOTALL)}
+    values = {"clean": "", "smudge": "", "process": "", "required": "false"}
+    config = [(f"{name}.{key}", value) for name in sorted(filters) for key, value in values.items()]
+    return bool(git(root, "status", "--porcelain", "--ignore-submodules=dirty", config=config))
 
 
 def check_settings(checkout, settings, tools):
@@ -505,37 +539,64 @@ def check_settings(checkout, settings, tools):
     return failed, lines
 
 
-def check_commits(root, base, tools):
+def check_commits(root, base, tools, work):
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}")
     try:
         merge_base = git(root, "merge-base", base, head)
     except GateError as exc:
         raise GateError(f"no common commit with {base}, run git fetch or pass --base: {exc}") from exc
     lines = []
-    if git(root, "status", "--porcelain"):
+    if uncommitted(root):
         lines.append("warning: there are uncommitted changes, only commits are checked")
-    failed = False
-    with tempfile.TemporaryDirectory(prefix="quality-gate-", ignore_cleanup_errors=True) as directory:
-        work = Path(directory).resolve()
-        checkout = Checkout(work / "source", merge_base, work / "semgrep.json")
-        snapshot(root, head, checkout.source)
-        configurations, notes = project_settings(checkout.source)
-        lines += [f"warning: {note}" for note in notes]
-        for origin, settings in configurations:
-            lines.append(f"settings: {origin}")
-            broken, results = check_settings(checkout, settings, tools)
-            failed |= broken
-            lines += results
+    checkout = Checkout(work / "source", merge_base, work / "semgrep.json")
+    snapshot(root, head, checkout.source)
+    configurations, notes, problems = project_settings(checkout.source)
+    lines += [f"warning: {note}" for note in notes]
+    lines += [f"error: {problem}" for problem in problems]
+    failed = bool(problems)
+    for origin, settings in configurations:
+        lines.append(f"settings: {origin}" + ("" if settings["path"] == "." else f" (path {settings['path']})"))
+        broken, results = check_settings(checkout, settings, tools)
+        failed |= broken
+        lines += results
     return failed, lines
 
 
+def concealer(places):
+    """Return a function that puts the given names in the place of absolute paths, in every form the tools print."""
+    names = {}
+    for place, name in places.items():
+        for path in (place, place.resolve()):
+            if len(path.parts) < 2:
+                continue
+            forms = [str(path), path.as_posix(), str(path).replace("\\", "\\\\")]
+            if len(path.parts) > 3:
+                forms.append(".".join(path.parts[1:]))
+            for form in forms:
+                names.setdefault(os.path.normcase(form), name)
+                names.setdefault(form, name)
+    if not names:
+        return str
+    choice = "|".join(re.escape(form) for form in sorted(names, key=len, reverse=True))
+    start = r"(?:(?<![\w.-])|(?<=\\[nrt]))"
+    expression = re.compile(rf"{start}(?:{choice})(?![\w-])", re.IGNORECASE if os.name == "nt" else 0)
+    return lambda text: expression.sub(lambda found: names[os.path.normcase(found[0])], COLOR.sub("", text))
+
+
 def check_repository(path, base, tools):
+    name = path.resolve().name or "repository"
+    places = {path: name}
     try:
         root = Path(git(path, "rev-parse", "--show-toplevel"))
-        failed, lines = check_commits(root, base, tools)
+        name = root.name or name
+        with tempfile.TemporaryDirectory(prefix="quality-gate-", ignore_cleanup_errors=True) as directory:
+            work = Path(directory).resolve()
+            places = {work / "source": name, work: "<temporary>", root: name, **places}
+            failed, lines = check_commits(root, base, tools, work)
     except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failed, lines = True, [f"error: {exc}"]
-    return failed, [f"== {path}", *lines, f"result: {'failed' if failed else 'passed'}"]
+    hide = concealer({**places, tools.root: "<cache>", GATE: "<gate>", Path.home(): "~"})
+    return failed, [f"== {name}", *map(hide, lines), f"result: {'failed' if failed else 'passed'}"]
 
 
 def main(arguments=None):
@@ -548,11 +609,18 @@ def main(arguments=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     check = partial(check_repository, base=options.base, tools=Tools(CACHE))
+    repositories = [Path(repository).absolute() for repository in options.repositories]
+    start = Path.cwd()
     failed = False
-    with ThreadPoolExecutor(max_workers=MAX_REPOSITORIES) as pool:
-        for broken, lines in pool.map(check, options.repositories):
-            failed |= broken
-            print("\n".join(lines), flush=True)
+    # Windows looks for a program in the current directory first, and the project must not supply git or npm.
+    os.chdir(GATE)
+    try:
+        with ThreadPoolExecutor(max_workers=MAX_REPOSITORIES) as pool:
+            for broken, lines in pool.map(check, repositories):
+                failed |= broken
+                print("\n".join(lines), flush=True)
+    finally:
+        os.chdir(start)
     return int(failed)
 
 

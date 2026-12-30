@@ -58,6 +58,18 @@ def finding(path, line=3, rule="rules.example", message="Unsafe\noperation"):
     return {"check_id": rule, "path": path, "start": {"line": line}, "extra": extra}
 
 
+def files_under(folder, target):
+    """Return the files a tool reads when it starts in the folder and gets the target."""
+    start = Path(folder) / target
+    found = [start] if start.is_file() else [path for path in start.rglob("*") if path.is_file()]
+    names = [path.relative_to(folder) for path in found]
+    return sorted(name.as_posix() for name in names if ".git" not in name.parts)
+
+
+def excluded(arguments):
+    return [value for option, value in zip(arguments, arguments[1:], strict=False) if option == "--exclude"]
+
+
 class Commands:
     """Stands in for every external tool; Git on local repositories and semgrep_gate.py stay real."""
 
@@ -71,6 +83,7 @@ class Commands:
         self.complexity = (0, "")
         self.duplication = {"--threshold": (0, ""), "--baseline-from-ref": (0, "")}
         self.scanned = {}
+        self.measured = []
 
     def named(self, name):
         return [arguments for called, arguments in self.calls if called == name]
@@ -85,8 +98,8 @@ class Commands:
         action = getattr(self, f"do_{name}", None)
         if action is None:
             return self.real(arguments, **options)
-        code, output = action(arguments, options)
-        return subprocess.CompletedProcess(arguments, code, output, "")
+        code, output, *errors = action(arguments, options)
+        return subprocess.CompletedProcess(arguments, code, output, "".join(errors))
 
     @staticmethod
     def name(arguments):
@@ -126,15 +139,18 @@ class Commands:
         return 0, ""
 
     def do_semgrep(self, arguments, options):
-        files = arguments[arguments.index("--json") + 1 :]
-        for name in files:
-            self.scanned[name] = (Path(options["cwd"]) / name).read_text(encoding="utf-8")
+        self.scanned = {
+            name: (Path(options["cwd"]) / name).read_text(encoding="utf-8")
+            for target in arguments[arguments.index("--json") + 1 :]
+            for name in files_under(options["cwd"], target)
+        }
         return self.semgrep_code, json.dumps({"results": self.findings, "errors": []})
 
     def do_complexity_gate(self, arguments, options):
         return self.complexity
 
     def do_jscpd(self, arguments, options):
+        self.measured.append(files_under(options["cwd"], arguments[-1]))
         return next(result for option, result in self.duplication.items() if option in arguments)
 
 
@@ -204,9 +220,9 @@ class LocalGateTests(unittest.TestCase):
         self.assertEqual(
             output.splitlines(),
             [
-                f"== {repo.root}",
+                "== project",
                 "settings: .github/workflows/ci.yml:4",
-                "semgrep: passed (changed files: 1)",
+                "semgrep: passed",
                 "complexity: passed (limit 15)",
                 "duplication: passed",
                 "new clones: passed",
@@ -228,7 +244,7 @@ class LocalGateTests(unittest.TestCase):
             "src/new.py:7: work( ) CCN=20 > 15",
             "src/new.py:1: duplicated code (8 lines)",
             "old.py:4: duplicated code",
-            "semgrep: failed (changed files: 1)",
+            "semgrep: failed",
             "complexity: failed (limit 15)",
             "duplication: passed",
             "new clones: failed",
@@ -281,12 +297,12 @@ class LocalGateTests(unittest.TestCase):
             "      duplication-max: 1.5\n"
             "      duplication-formats: python\n"
         )
-        files = {"src/new.py": "1\n", "generated/a.py": "1\n", "src/b.gen.py": "1\n"}
-        repo = self.repository(WORKFLOW + inputs, files)
+        repo = self.repository(WORKFLOW + inputs)
         self.commands.findings = [finding("src/new.py")]
         code, output = self.gate(repo.root)
         self.assertEqual(code, 0, output)
-        self.assertEqual(list(self.commands.scanned), ["src/new.py"])
+        (scan,) = self.commands.named("semgrep")
+        self.assertEqual(excluded(scan)[-2:], ["generated/**", "*.gen.py"])
         base = repo.git("rev-parse", "origin/main")
         (complexity,) = self.commands.named("complexity_gate")
         self.assertEqual(complexity[-3:], [f"--base={base}", "--max=9", "--exclude=generated/**,*.gen.py"])
@@ -295,18 +311,201 @@ class LocalGateTests(unittest.TestCase):
         self.assertIn(base, new)
         self.assertIn("python", new)
 
-    def test_scan_skips_test_folders_and_deleted_files_but_not_test_files(self):
-        files = {"tests/a.py": "1\n", "test_b.py": "1\n", "vendor/c.php": "1\n", "types.d.ts": "1\n", "d.yml": "a: 1\n"}
-        repo = self.repository(files=files)
-        repo.git("rm", "--quiet", "old.py")
-        repo.commit()
-        self.assertEqual(self.gate(repo.root)[0], 0)
-        self.assertEqual(sorted(self.commands.scanned), ["d.yml", "test_b.py", "types.d.ts"])
-
-    def test_own_semgrepignore_turns_off_the_default_test_folders(self):
+    def test_scan_is_the_command_of_the_action(self):
         repo = self.repository(files={"tests/a.py": "1\n", ".semgrepignore": "other\n"})
-        self.gate(repo.root)
-        self.assertIn("tests/a.py", self.commands.scanned)
+        self.assertEqual(self.gate(repo.root)[0], 0)
+        (scan,) = self.commands.named("semgrep")
+        folders = ("node_modules", "vendor", "dist", "build", "coverage", ".venv", ".github-shared-ci")
+        self.assertEqual(excluded(scan), [f"**/{name}/**" for name in folders])
+        self.assertEqual(scan[-1], ".")
+        self.assertEqual(
+            sorted(self.commands.scanned), [".github/workflows/ci.yml", ".semgrepignore", "old.py", "tests/a.py"]
+        )
+        action = (local_gate.GATE / "action.yml").read_text(encoding="utf-8")
+        self.assertIn('semgrep scan --config "$rules" --metrics=off --json "${args[@]}" . >', action)
+
+    def test_symlink_turned_into_a_file_is_scanned(self):
+        repo = self.repository()
+        blob = repo.git("hash-object", "-w", "old.py")
+        for mode in ("120000", "100644"):
+            repo.git("update-index", "--add", "--cacheinfo", f"{mode},{blob},link.py")
+            repo.git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Fixture")
+        repo.git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+        self.assertEqual(repo.git("diff", "--name-status", "HEAD~1", "HEAD"), "T\tlink.py")
+        self.assertEqual(self.gate(repo.root)[0], 0)
+        self.assertEqual(self.commands.scanned.get("link.py"), "value = 1\n")
+
+    def test_all_files_are_scanned_after_a_change_of_the_scan_settings_alone(self):
+        for name, content in ((".semgrepignore", "other\n"), (".github/workflows/ci.yml", f"{WORKFLOW}# changed\n")):
+            with self.subTest(name=name):
+                self.assertEqual(self.gate(self.repository(files={name: content}).root)[0], 0)
+                self.assertIn("old.py", self.commands.scanned)
+
+    def test_path_of_the_action_limits_every_check(self):
+        files = {"app/new.py": "1\n", "src/other.py": "1\n"}
+        code, output = self.gate(self.repository(f"{WORKFLOW}      path: ./app/\n", files).root)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(list(self.commands.scanned), ["new.py"])
+        self.assertEqual(self.commands.measured, [["new.py"], ["new.py"]])
+        (complexity,) = self.commands.named("complexity_gate")
+        (path,) = [value for value in complexity if value.startswith("--path=")]
+        self.assertEqual(Path(path).name, "app")
+        self.assertIn("settings: .github/workflows/ci.yml:4 (path app)", output)
+
+    def test_path_outside_the_commit_is_a_failure(self):
+        for path in ("absent", "..", self.root.as_posix(), "old.py"):
+            with self.subTest(path=path):
+                code, output = self.gate(self.repository(f"{WORKFLOW}      path: {path}\n").root)
+                self.assertEqual(code, 1)
+                self.assertIn("is not a folder in the last commit", output)
+        self.assertEqual(self.commands.named("semgrep"), [])
+
+    def test_use_with_unreadable_settings_fails_and_the_others_run(self):
+        dynamic = f"{WORKFLOW}      exclude: ${{{{ inputs.exclude }}}}\n"
+        second = WORKFLOW.replace("jobs:\n  gate:", "  second:") + "      complexity-max: 5\n"
+        code, output = self.gate(self.repository(dynamic + second).root)
+        self.assertEqual(code, 1)
+        self.assertIn("error: .github/workflows/ci.yml:4: exclude is set with an expression", output)
+        self.assertIn("complexity: passed (limit 5)", output)
+        self.assertNotIn("defaults", output)
+
+    def test_code_of_the_project_is_never_imported(self):
+        marker = self.root / "imported"
+        script = self.root / "scan.py"
+        script.write_text("import json\n", encoding="utf-8")
+        trap = f"open({str(marker)!r}, 'a').write(__name__ + ' ')\n"
+        names = ("sitecustomize", "venv", "pip", "json", "lizard", "gate_common")
+        repo = self.repository(files={f"{name}.py": trap for name in names})
+        real = self.commands.real
+
+        def create(arguments, options):
+            result = real([*arguments[:-1], "--without-pip", arguments[-1]], **options)
+            for name in ("semgrep", "lizard"):
+                place(Path(arguments[-1]) / ("Scripts" if os.name == "nt" else "bin"), name)
+            return result.returncode, result.stdout, result.stderr
+
+        def install(arguments, options):
+            real([arguments[0], "-m", "pip", "--version"], **options)
+            return 0, ""
+
+        def scan(arguments, options):
+            real([sys.executable, script], **options)
+            return 0, json.dumps({"results": [], "errors": []})
+
+        def measure(arguments, options):
+            real([sys.executable, *arguments[1:]], **options)
+            return 0, ""
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(repo.root)
+        replaced = {
+            "do_venv": create,
+            "do_install_tools": install,
+            "do_semgrep": scan,
+            "do_complexity_gate": measure,
+        }
+        for name, variables in (("folder", {}), ("path", {"PYTHONPATH": "."})):
+            with (
+                self.subTest(name=name),
+                patch.multiple(self.commands, **replaced),
+                patch.object(local_gate, "CACHE", self.root / name),
+                patch.dict(os.environ, variables),
+            ):
+                code, output = self.gate()
+                self.assertEqual(marker.read_text(encoding="utf-8") if marker.exists() else "", "")
+                self.assertEqual(code, 0, output)
+                self.assertEqual(Path.cwd(), repo.root)
+
+    def trap(self, marker, name):
+        return f"echo {name} >> '{marker.as_posix()}'"
+
+    def hook(self, folder, name, command):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / name
+        path.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+
+    def test_programs_set_in_the_project_are_not_run(self):
+        marker = self.root / "marker"
+        repo = self.repository(files={"src/new.py": "value = 2\n", ".gitattributes": "*.py filter=planted\n"})
+        inner = GitRepository()
+        inner.root = repo.root / "inner"
+        inner.root.mkdir()
+        inner.git("init", "--quiet")
+        inner.git("config", "user.name", "Gate tests")
+        inner.git("config", "user.email", "gate@example.invalid")
+        inner.commit()
+        repo.git("-c", "advice.addEmbeddedRepo=false", "add", "inner")
+        repo.commit()
+        inner.git("config", "core.fsmonitor", f"{self.trap(marker, 'submodule')}; false")
+        repo.git("config", "core.fsmonitor", f"{self.trap(marker, 'fsmonitor')}; false")
+        repo.git("config", "filter.planted.clean", f"{self.trap(marker, 'filter')}; cat")
+        repo.git("config", "filter.planted.required", "true")
+        repo.git("config", "core.hooksPath", (repo.root / ".git" / "hooks").as_posix())
+        self.hook(repo.root / ".git" / "hooks", "post-index-change", self.trap(marker, "hook"))
+        os.utime(repo.root / "old.py", (1, 1))
+        index = (repo.root / ".git" / "index").read_bytes()
+        code, output = self.gate(repo.root)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(marker.read_text(encoding="utf-8") if marker.exists() else "", "")
+        self.assertEqual((repo.root / ".git" / "index").read_bytes(), index)
+        self.assertNotIn("uncommitted", output)
+        repo.git("status")
+        self.assertEqual(set(marker.read_text(encoding="utf-8").split()), {"submodule", "fsmonitor", "filter", "hook"})
+
+    def test_programs_set_for_the_user_are_not_run_on_the_commits(self):
+        marker = self.root / "marker"
+        settings = self.root / "gitconfig"
+        repo = self.repository(files={"src/new.py": "value = 2\n", ".gitattributes": "*.py filter=planted\n"})
+        self.hook(self.root / "hooks", "post-checkout", self.trap(marker, "hook"))
+        for key, value in (
+            ("core.hooksPath", (self.root / "hooks").as_posix()),
+            ("core.fsmonitor", f"{self.trap(marker, 'fsmonitor')}; false"),
+            ("filter.planted.smudge", f"{self.trap(marker, 'filter')}; cat"),
+        ):
+            repo.git("config", "--file", str(settings), key, value)
+
+        def measure(arguments, options):
+            (path,) = [value.partition("=")[2] for value in arguments if value.startswith("--path=")]
+            result = self.commands.real(["git", "-C", path, "status"], **options)
+            return result.returncode, "", result.stderr
+
+        with (
+            patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(settings)}),
+            patch.object(self.commands, "do_complexity_gate", measure),
+        ):
+            code, output = self.gate(repo.root)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(marker.read_text(encoding="utf-8") if marker.exists() else "", "")
+            repo.git("clone", "--quiet", str(repo.root), str(self.root / "copy"))
+        self.assertLessEqual({"hook", "filter"}, set(marker.read_text(encoding="utf-8").split()))
+
+    def test_absolute_paths_are_not_printed(self):
+        repo = self.repository()
+        places = (repo.root, self.cache, Path.home())
+
+        def measure(arguments, options):
+            (source,) = [value.partition("=")[2] for value in arguments if value.startswith("--path=")]
+            errors = "".join(f"cannot read '{place}{os.sep}a.txt'\\n{place}\n" for place in places)
+            return 1, f"::error::{Path(source) / 'src' / 'new.py'}:7: work\n", errors
+
+        def scan(arguments, options):
+            dotted = ".".join(self.cache.parts[1:])
+            return 2, "", f"rule {dotted}.rules.example\nJSON {json.dumps(str(self.cache))}\n"
+
+        with patch.multiple(self.commands, do_complexity_gate=measure, do_semgrep=scan):
+            code, output = self.gate(repo.root, self.root / "absent")
+        self.assertEqual(code, 1)
+        lines = output.splitlines()
+        self.assertIn(f"{Path('project') / 'src' / 'new.py'}:7: work", lines)
+        self.assertIn(f"cannot read '~{os.sep}a.txt'\\n~", lines)
+        self.assertIn(f"cannot read 'project{os.sep}a.txt'\\nproject", lines)
+        self.assertIn("rule <cache>.rules.example", lines)
+        self.assertIn('JSON "<cache>"', lines)
+        self.assertIn("== absent", lines)
+        for place in (*places, self.root, Path(tempfile.gettempdir())):
+            self.assertNotIn(str(place), output)
+        self.assertNotIn(".".join(self.cache.parts[1:]), output)
 
     def test_only_commits_are_checked_and_the_project_stays_untouched(self):
         repo = self.repository()
@@ -316,7 +515,8 @@ class LocalGateTests(unittest.TestCase):
         code, output = self.gate(repo.root)
         self.assertEqual(code, 0, output)
         self.assertIn("warning: there are uncommitted changes, only commits are checked", output)
-        self.assertEqual(self.commands.scanned, {"src/new.py": "value = 2\n"})
+        self.assertEqual(self.commands.scanned["src/new.py"], "value = 2\n")
+        self.assertNotIn("untracked.py", self.commands.scanned)
         self.assertEqual(repo.git("status", "--porcelain"), before)
         self.assertEqual(len(repo.git("worktree", "list").splitlines()), 1)
 
@@ -329,7 +529,7 @@ class LocalGateTests(unittest.TestCase):
         repo.git("update-ref", "refs/remotes/origin/main", repo.commit())
         repo.git("checkout", "--quiet", "--detach", head)
         self.assertEqual(self.gate(repo.root)[0], 0)
-        self.assertEqual(list(self.commands.scanned), ["src/new.py"])
+        self.assertNotIn("upstream.py", self.commands.scanned)
         self.assertIn(f"--base={base}", self.commands.named("complexity_gate")[0])
 
     def test_git_variables_of_a_hook_are_ignored(self):
@@ -402,7 +602,7 @@ class LocalGateTests(unittest.TestCase):
         roots = [self.repository().root for _ in range(5)]
         code, output = self.gate(*roots)
         self.assertEqual(code, 0, output)
-        self.assertEqual([line for line in output.splitlines() if line.startswith("==")], [f"== {r}" for r in roots])
+        self.assertEqual([line for line in output.splitlines() if line.startswith("==")], ["== project"] * 5)
         self.assertEqual(self.gate(roots[0])[0], 0)
         for name in ("venv", "fetch", "npm"):
             self.assertEqual(len(self.commands.named(name)), 1)
@@ -430,7 +630,7 @@ class LocalGateTests(unittest.TestCase):
             full.wait(10)
             with lock:
                 state["now"] -= 1
-            return path == "4", [path]
+            return Path(path).name == "4", [Path(path).name]
 
         with patch.object(local_gate, "check_repository", check):
             code, output = self.gate(*"1234567")
@@ -484,6 +684,29 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = local_gate.run([sys.executable, "-c", show], temporary=Path(directory))
         self.assertEqual(result.stdout.splitlines(), [directory] * 3)
+
+    def test_every_command_gets_the_safe_git_settings(self):
+        own = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gate.kept", "GIT_CONFIG_VALUE_0": "yes"}
+        with patch.dict(os.environ, own):
+            for key, expected in (("core.fsmonitor", "false"), ("core.hooksPath", os.devnull), ("gate.kept", "yes")):
+                with self.subTest(key=key):
+                    self.assertEqual(local_gate.must(["git", "config", "--get", key]), expected)
+        show = "import os; print(os.environ['GIT_OPTIONAL_LOCKS'])"
+        self.assertEqual(local_gate.must([sys.executable, "-c", show]), "0")
+
+    def test_relative_folders_of_the_search_path_are_dropped(self):
+        folder = str(Path(sys.executable).parent)
+        show = "import os; print(os.environ['PATH'])"
+        with patch.dict(os.environ, {"PATH": os.pathsep.join((".", folder, "", "bin"))}):
+            self.assertEqual(local_gate.must([sys.executable, "-c", show]), folder)
+
+    def test_only_whole_paths_are_replaced(self):
+        folder = Path(tempfile.gettempdir()).resolve() / "gate"
+        hide = local_gate.concealer({folder: "<cache>"})
+        for text in (f"{folder}-other", f"x{folder}", "gate"):
+            with self.subTest(text=text):
+                self.assertEqual(hide(text), text)
+        self.assertEqual(hide(f"at {folder}: {folder}."), "at <cache>: <cache>.")
 
     def test_pinned_values_are_read_from_the_action(self):
         self.assertEqual(local_gate.pinned(r"^\s*sha=([0-9a-f]{40})$"), SHA)
@@ -550,29 +773,50 @@ class SettingsTests(unittest.TestCase):
             WORKFLOW + "      <<: *shared\n",
             WORKFLOW + '      "exclude": a\n',
         ):
-            with self.subTest(text=text), self.assertRaisesRegex(GateError, "ci.yml: line 4"):
-                self.settings(ci=text)
+            with self.subTest(text=text):
+                self.refused("ci.yml:4: ", ci=text)
+
+    def refused(self, expected, **workflows):
+        """Check that nothing is run, not even with the defaults, and that the message names the place."""
+        found, notes, problems = self.settings(**workflows)
+        self.assertEqual((found, notes, len(problems)), ([], [], 1))
+        self.assertIn(expected, problems[0])
+
+    def test_uses_in_an_unsupported_form_is_refused(self):
+        reference = "Tolemak/.github/actions/quality-gate@v2"
+        for step in (
+            f"- {{ uses: {reference}, with: {{ exclude: a }} }}",
+            f'- "uses": {reference}',
+            f"- uses : {reference}",
+            f"- uses: &gate {reference}",
+            f"- uses: >-\n          {reference}",
+            f"- uses:\n          {reference}",
+        ):
+            with self.subTest(step=step):
+                self.refused("unsupported form", ci=f"jobs:\n  gate:\n    steps:\n      {step}\n")
 
     def test_invalid_numbers_and_switches_are_refused(self):
         for line in ("complexity-max: -1", "complexity-max: many", "duplication-max: x", "semgrep: yes"):
-            with self.subTest(line=line), self.assertRaises(GateError):
-                self.settings(ci=f"{WORKFLOW}      {line}\n")
+            with self.subTest(line=line):
+                self.refused("ci.yml:4: ", ci=f"{WORKFLOW}      {line}\n")
 
     def test_expressions_never_become_defaults(self):
         dynamic = WORKFLOW + "      exclude: ${{ inputs.exclude }}\n"
-        with self.assertRaisesRegex(GateError, "known only on GitHub"):
-            self.settings(ci=dynamic)
-        found, notes = self.settings(a=dynamic, b=WORKFLOW + "      exclude: x/**\n")
+        self.refused("ci.yml:4: exclude is set with an expression", ci=dynamic)
+        self.refused("ci.yml:4: path is set with an expression", ci=WORKFLOW + "      path: ${{ matrix.path }}\n")
+        found, _, problems = self.settings(a=dynamic, b=WORKFLOW + "      exclude: x/**\n")
         self.assertEqual([settings["exclude"] for _, settings in found], ["x/**"])
-        self.assertIn("a.yml:4 sets exclude with an expression", notes[0])
+        self.assertEqual(len(problems), 1)
 
-    def test_equal_settings_are_checked_once_and_path_is_noted(self):
-        found, notes = self.settings(a=WORKFLOW, b=WORKFLOW + "      complexity-max: '15'\n      path: app\n")
-        self.assertEqual(len(found), 1)
-        self.assertIn("b.yml:4 sets path", notes[0])
+    def test_equal_settings_are_checked_once_and_path_counts(self):
+        same = WORKFLOW + "      complexity-max: '15'\n      path: ./\n"
+        found, _, problems = self.settings(a=WORKFLOW, b=same, c=WORKFLOW + "      path: app\n")
+        self.assertEqual([settings["path"] for _, settings in found], [".", "app"])
+        self.assertEqual(problems, [])
 
     def test_this_repository_can_be_read(self):
-        found, _ = project_settings(local_gate.GATE.parents[1])
+        found, _, problems = project_settings(local_gate.GATE.parents[1])
+        self.assertEqual(len(problems), 2)
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0][1]["semgrep-exclude-rules"], "use-defused-xml-parse")
         self.assertEqual(found[0][1]["exclude"], "actions/quality-gate/testdata/**")
