@@ -29,6 +29,8 @@ jobs:
 Wejścia i ich domyślne wartości są na początku każdego pliku workflowu. Przykład używa wydanej serii `@v2`. Aby zachować powtarzalność, przypnij pełny SHA commita.
 `templates/dependabot.yml` to punkt wyjścia dla `.github/dependabot.yml`.
 
+Semgrep, złożoność i duplikację sprawdzisz przed wypchnięciem poleceniem `python3 actions/quality-gate/local_gate.py` ([szczegóły](docs/local-gate.pl.md)).
+
 ## Runnery i kontenery
 
 Bramka jakości trzyma swoje narzędzia Pythona w pamięci podręcznej Actions. Gdy jeszcze ich tam nie ma, a pobieranie jest wolne, przerywa je po 45 sekundach i próbuje ponownie, za każdym razem z dłuższym limitem.

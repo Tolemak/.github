@@ -29,6 +29,8 @@ jobs:
 Inputs and their defaults are listed at the top of each workflow file. The example uses the released `@v2` line. Pin a full commit SHA for reproducible builds.
 `templates/dependabot.yml` is a starting point for `.github/dependabot.yml`.
 
+To run the Semgrep, complexity and duplication checks before a push, use `python3 actions/quality-gate/local_gate.py` ([details](docs/local-gate.md)).
+
 ## Runners and containers
 
 The quality gate keeps its Python tools in the Actions cache. When there is no cache yet and a download is slow, it stops it after 45 seconds and tries again, each time with a longer limit.
